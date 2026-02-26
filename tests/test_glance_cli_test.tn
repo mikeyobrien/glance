@@ -1,0 +1,78 @@
+defmodule GlanceCliTest do
+  def tonic_bin() do
+    "/home/mobrienv/projects/tonic/target/debug/tonic"
+  end
+
+  def project_path() do
+    host_call(:sys_cwd)
+  end
+
+  def run_glance(args) do
+    host_call(:sys_run, "#{tonic_bin()} run #{project_path()} #{args}")
+  end
+
+  def run_shell(command) do
+    host_call(:sys_run, command)
+  end
+
+  def assert_exit_ok(result, message) do
+    case result do
+      %{exit_code: 0} -> ok(:ok)
+      %{exit_code: code, output: output} -> err("#{message}; exit=#{code}; output=#{output}")
+      _ -> err("#{message}; unexpected result shape")
+    end
+  end
+
+  def assert_exit_nonzero(result, message) do
+    case result do
+      %{exit_code: code} ->
+        case code == 0 do
+          true -> err("#{message}; expected non-zero exit")
+          false -> ok(:ok)
+          _ -> err("#{message}; expected non-zero exit")
+        end
+      _ -> err("#{message}; unexpected result shape")
+    end
+  end
+
+  def test_help_command_succeeds() do
+    assert_exit_ok(run_glance("help"), "help command should succeed")
+  end
+
+  def test_status_reports_strict_mode() do
+    assert_exit_ok(
+      run_shell("#{tonic_bin()} run #{project_path()} status | grep -q strict_tonic_only"),
+      "status output should include strict_tonic_only"
+    )
+  end
+
+  def test_share_file_mode_normalizes_payload() do
+    assert_exit_ok(
+      run_shell("#{tonic_bin()} run #{project_path()} share --file fixtures/share-file.md --type markdown --ttl 3600 | grep -q ':source_mode => :file'"),
+      "share --file should normalize with file source mode"
+    )
+  end
+
+  def test_share_stdin_mode_normalizes_payload() do
+    assert_exit_ok(
+      run_shell("printf 'stdin-fixture' | #{tonic_bin()} run #{project_path()} share --stdin --type markdown --ttl 3600 | grep -q ':source_mode => :stdin'"),
+      "share --stdin should normalize with stdin source mode"
+    )
+  end
+
+  def test_unknown_command_fails_deterministically() do
+    assert_exit_nonzero(run_glance("unknown-cmd"), "unknown command should fail")
+  end
+
+  def test_share_missing_source_fails() do
+    assert_exit_nonzero(run_glance("share --ttl 3600"), "share without source should fail")
+  end
+
+  def test_share_invalid_ttl_fails() do
+    assert_exit_nonzero(run_glance("share --stdin --ttl 12"), "share with invalid ttl should fail")
+  end
+
+  def test_share_invalid_scheme_fails() do
+    assert_exit_nonzero(run_glance("share --url ftp://example.com/file --ttl 3600"), "share with unsupported URL scheme should fail")
+  end
+end

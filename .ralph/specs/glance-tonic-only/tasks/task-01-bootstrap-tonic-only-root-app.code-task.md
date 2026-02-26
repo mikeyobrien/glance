@@ -1,5 +1,7 @@
 ---
-status: pending
+status: completed
+started: 2026-02-26
+completed: 2026-02-26
 ---
 
 # Task: Bootstrap tonic-only root application

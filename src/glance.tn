@@ -1,24 +1,222 @@
 defmodule Glance do
   def run() do
-    case find_command(System.argv()) do
+    run_with_argv(System.argv())
+  end
+
+  def run_with_argv(argv) do
+    dispatch(resolve_command(argv), command_args(argv))
+  end
+
+  def resolve_command(argv) do
+    case runtime_args(argv) do
+      [] -> "help"
+      [token | _] ->
+        case token_to_command(token) do
+          "none" -> "unknown"
+          command -> command
+        end
+      _ -> "help"
+    end
+  end
+
+  def command_args(argv) do
+    case runtime_args(argv) do
+      [] -> []
+      [_command | rest] -> rest
+      _ -> []
+    end
+  end
+
+  def runtime_args(argv) do
+    case argv do
+      [_bin, "run", _target | rest] -> rest
+      [_bin | rest] -> rest
+      _ -> []
+    end
+  end
+
+  def dispatch(command, args) do
+    case command do
       "help" -> ok(usage())
-      "share" -> err("share: strict tonic-only pipeline scaffolded; implementation pending")
+      "share" -> run_share(args)
       "serve" -> err("serve: blocked on tonic server primitives (see .ralph/specs/glance-tonic-only/tasks/task-05-upstream-tonic-server-primitives.code-task.md)")
-      "status" -> ok(%{mode: :strict_tonic_only, state: :scaffolded})
+      "status" -> run_status()
       "revoke" -> err("revoke: strict tonic-only pipeline scaffolded; implementation pending")
+      "unknown" -> err("unknown command. run with 'help' for usage")
       _ -> err("unknown command. run with 'help' for usage")
     end
   end
 
-  def find_command(argv) do
-    case argv do
-      [] -> "help"
-      [token | rest] ->
-        case token_to_command(token) do
-          "none" -> find_command(rest)
-          command -> command
+  def run_status() do
+    ok(%{
+      mode: :strict_tonic_only,
+      state: :scaffolded,
+      implemented_commands: ["help", "status", "share"],
+      blocked_commands: ["serve", "revoke"]
+    })
+  end
+
+  def run_share(args) do
+    with parsed <- parse_share_args(args, default_share_state())?,
+         validated <- validate_share_state(parsed)?,
+         normalized <- normalize_share_state(validated)? do
+      ok(normalized)
+    end
+  end
+
+  def default_share_state() do
+    %{
+      source_mode: :none,
+      source_ref: nil,
+      content_type: :auto,
+      ttl_input: "3600",
+      ttl_seconds: 3600
+    }
+  end
+
+  def parse_share_args(args, state) do
+    case args do
+      [] -> ok(state)
+      ["--stdin" | rest] ->
+        with next <- set_source(state, :stdin, "<stdin>")? do
+          parse_share_args(rest, next)
         end
-      _ -> "help"
+      ["--file"] -> err("share: --file requires a path")
+      ["--file", path | rest] ->
+        with next <- set_source(state, :file, path)? do
+          parse_share_args(rest, next)
+        end
+      ["--url"] -> err("share: --url requires a URL")
+      ["--url", url | rest] ->
+        with next <- set_source(state, :url, url)? do
+          parse_share_args(rest, next)
+        end
+      ["--from-url"] -> err("share: --from-url requires a URL")
+      ["--from-url", url | rest] ->
+        with next <- set_source(state, :url, url)? do
+          parse_share_args(rest, next)
+        end
+      ["--type"] -> err("share: --type requires one of auto|text|markdown|html")
+      ["--type", type_value | rest] ->
+        with content_type <- parse_content_type_flag(type_value)? do
+          parse_share_args(rest, %{state | content_type: content_type})
+        end
+      ["--ttl"] -> err("share: --ttl requires one of 60|300|900|1800|3600|21600|86400|604800")
+      ["--ttl", ttl_value | rest] ->
+        parse_share_args(rest, %{state | ttl_input: ttl_value})
+      [other | _] -> err("share: unsupported argument '#{other}'")
+      _ -> err("share: invalid argument shape")
+    end
+  end
+
+  def set_source(state, source_mode, source_ref) do
+    case state.source_mode do
+      :none -> ok(%{state | source_mode: source_mode, source_ref: source_ref})
+      _ -> err("share: choose exactly one source mode (--file, --stdin, --url)")
+    end
+  end
+
+  def parse_content_type_flag(value) do
+    case value do
+      "auto" -> ok(:auto)
+      "text" -> ok(:text)
+      "markdown" -> ok(:markdown)
+      "html" -> ok(:html)
+      _ -> err("share: --type must be one of auto|text|markdown|html")
+    end
+  end
+
+  def validate_share_state(state) do
+    case state.source_mode do
+      :none -> err("share: missing source mode; provide --file, --stdin, or --url")
+      _ ->
+        with ttl_seconds <- parse_ttl_seconds(state.ttl_input)? do
+          ok(%{state | ttl_seconds: ttl_seconds})
+        end
+    end
+  end
+
+  def parse_ttl_seconds(value) do
+    case value do
+      "60" -> ok(60)
+      "300" -> ok(300)
+      "900" -> ok(900)
+      "1800" -> ok(1800)
+      "3600" -> ok(3600)
+      "21600" -> ok(21600)
+      "86400" -> ok(86400)
+      "604800" -> ok(604800)
+      _ -> err("share: --ttl must be one of 60|300|900|1800|3600|21600|86400|604800")
+    end
+  end
+
+  def normalize_share_state(state) do
+    with content <- load_source_content(state)?,
+         resolved_content_type <- resolve_content_type(state.source_mode, state.content_type)? do
+      ok(%{
+        mode: :strict_tonic_only,
+        command: :share,
+        source_mode: state.source_mode,
+        source_ref: state.source_ref,
+        content_type: resolved_content_type,
+        ttl_seconds: state.ttl_seconds,
+        content: content
+      })
+    end
+  end
+
+  def load_source_content(state) do
+    case state.source_mode do
+      :stdin -> ok(System.read_stdin())
+      :file -> share_from_file(state.source_ref)
+      :url -> share_from_url(state.source_ref)
+      _ -> err("share: unsupported source mode")
+    end
+  end
+
+  def share_from_file(path) do
+    case System.path_exists(path) do
+      true -> ok(System.read_text(path))
+      false -> err("share: file not found: #{path}")
+      _ -> err("share: path check failed for #{path}")
+    end
+  end
+
+  def share_from_url(url) do
+    case System.http_request("GET", url, [], "", default_http_opts()) do
+      %{status: status, body: body} ->
+        case status_success(status) do
+          true -> ok(body)
+          false -> err("share: url fetch failed with status #{status}")
+          _ -> err("share: url fetch failed with status #{status}")
+        end
+      _ -> err("share: url fetch returned unexpected response shape")
+    end
+  end
+
+  def default_http_opts() do
+    %{
+      timeout_ms: 10000,
+      max_response_bytes: 2097152,
+      follow_redirects: true,
+      max_redirects: 3
+    }
+  end
+
+  def status_success(status) do
+    status >= 200 and status < 400
+  end
+
+  def resolve_content_type(source_mode, configured) do
+    case configured do
+      :auto ->
+        case source_mode do
+          :stdin -> ok(:markdown)
+          :url -> ok(:html)
+          :file -> ok(:text)
+          _ -> err("share: cannot infer content type for source mode")
+        end
+      value -> ok(value)
     end
   end
 
@@ -38,6 +236,11 @@ defmodule Glance do
       app: :glance,
       mode: :strict_tonic_only,
       commands: ["share", "serve", "status", "revoke"],
+      share_usage: [
+        "share --file <path> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]",
+        "share --stdin [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]",
+        "share --url <https://...> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]"
+      ],
       notes: [
         "No Node/TypeScript runtime in final execution path",
         "Crypto/signing must use Rust-backed tonic System wrappers"
