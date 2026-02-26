@@ -1,3 +1,0 @@
-[project]
-name = "glance"
-entry = "src/main.tn"

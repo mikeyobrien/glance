@@ -11,6 +11,14 @@ export function rendersRouter(config: Config, store: FileStore): Router {
     void handleCreate(req, res, config, store);
   });
 
+  router.get("/:id", (req, res) => {
+    void handleStatus(req, res, store);
+  });
+
+  router.delete("/:id", (req, res) => {
+    void handleRevoke(req, res, store);
+  });
+
   return router;
 }
 
@@ -91,4 +99,50 @@ async function handleCreate(
     url,
     expiresAt: expiresAt.toISOString(),
   });
+}
+
+async function handleStatus(
+  req: import("express").Request,
+  res: import("express").Response,
+  store: FileStore,
+): Promise<void> {
+  const id = req.params.id as string;
+  const meta = await store.readMeta(id);
+
+  if (!meta) {
+    res.status(404).json({
+      error: { code: "NOT_FOUND", message: "Render not found" },
+    });
+    return;
+  }
+
+  res.status(200).json(meta);
+}
+
+async function handleRevoke(
+  req: import("express").Request,
+  res: import("express").Response,
+  store: FileStore,
+): Promise<void> {
+  const id = req.params.id as string;
+  const meta = await store.readMeta(id);
+
+  if (!meta) {
+    res.status(404).json({
+      error: { code: "NOT_FOUND", message: "Render not found" },
+    });
+    return;
+  }
+
+  if (meta.revokedAt) {
+    res.status(410).json({
+      error: { code: "ALREADY_REVOKED", message: "Render already revoked" },
+    });
+    return;
+  }
+
+  meta.revokedAt = new Date().toISOString();
+  await store.writeMeta(meta);
+
+  res.status(200).json({ id, revokedAt: meta.revokedAt });
 }

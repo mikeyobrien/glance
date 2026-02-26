@@ -2,7 +2,22 @@
   "name": "@glance/cli",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
+  "bin": {
+    "glance": "dist/cli.js"
+  },
   "scripts": {
-    "start": "echo 'Run with: tonic run cli/'"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@glance/contracts": "*",
+    "commander": "^13.1.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
   }
 }

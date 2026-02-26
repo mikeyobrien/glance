@@ -1,5 +1,5 @@
 ---
-status: pending
+status: in_progress
 ---
 
 # Task: Build CLI upload and share workflow
