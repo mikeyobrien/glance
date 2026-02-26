@@ -1,5 +1,7 @@
 ---
-status: pending
+status: completed
+started: 2026-02-26
+completed: 2026-02-26
 ---
 
 # Task: Add expiry jobs, observability, and release readiness

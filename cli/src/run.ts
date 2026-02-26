@@ -239,8 +239,6 @@ Upload options:
   --private                     Create private render
   --burn-after-read             Delete after first view
   --json                        Output as JSON
-  --copy                        Copy URL to clipboard
-  --open                        Open URL in browser
 
 Environment:
   GLANCE_API_KEY     API key for authentication (required)
