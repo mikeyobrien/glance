@@ -1,60 +1,42 @@
-# Glance
+# Glance (strict tonic-only)
 
-Secure one-off HTML/text/markdown rendering and remote sharing.
+Glance is now on a **strict tonic-only** track.
 
-```
-glance report.html --ttl 24h --open --copy
-cat notes.md | glance --stdin --type markdown
-```
+- Product logic must live in Tonic (`.tn`) + Rust-backed Tonic runtime wrappers.
+- Node/TypeScript may remain in repo history, but are **not** the target execution path.
 
-## Architecture
+## Current status
 
-| Package | Description |
-|---------|-------------|
-| `packages/contracts` | Shared types, validation schemas, config loader |
-| `packages/api` | HTTP API service (Express/Hono — task-02+) |
-| `packages/renderer` | Markdown → HTML rendering + sanitization (task-03) |
-| `cli/` | Tonic CLI app (task-04) |
+A tonic root app scaffold exists:
 
-## Prerequisites
+- `tonic.toml`
+- `src/main.tn`
+- `src/glance.tn`
 
-- **Node.js** ≥ 20
-- **npm** ≥ 10
-- **Tonic** runtime (for CLI): build from `/home/mobrienv/projects/tonic`
-
-## Setup
+Available scaffold commands:
 
 ```bash
-npm install        # install all workspaces
-npm run build      # compile TypeScript
-npm test           # run test suite
-npm run typecheck  # type-check all packages
+/home/mobrienv/projects/tonic/target/debug/tonic run . help
+/home/mobrienv/projects/tonic/target/debug/tonic run . status
 ```
 
-## Environment Variables
+## Strict plan
 
-The API service reads configuration from `GLANCE_` prefixed env vars.
-Missing required vars cause a clear startup error.
+Spec and tasks for the tonic-only implementation are here:
 
-| Variable | Required | Default | Description |
-|----------|----------|---------|-------------|
-| `GLANCE_API_KEY` | ✅ | — | API key for upload/revoke auth |
-| `GLANCE_BASE_URL` | ✅ | — | Public base URL (e.g. `https://glance.sh`) |
-| `GLANCE_PORT` | | `3000` | HTTP listen port |
-| `GLANCE_MAX_PAYLOAD_BYTES` | | `2097152` | Max upload size (bytes) |
-| `GLANCE_TTL_MIN_SECONDS` | | `60` | Minimum TTL |
-| `GLANCE_TTL_MAX_SECONDS` | | `604800` | Maximum TTL (7 days) |
-| `GLANCE_STORAGE_PATH` | | `./data` | Local storage directory |
+- `.ralph/specs/glance-tonic-only/design.md`
+- `.ralph/specs/glance-tonic-only/tasks/`
 
-## Package Boundaries
+Task sequence:
+1. Bootstrap tonic-only root app
+2. Tonic share input pipeline
+3. Tonic render/storage core
+4. Tonic security guards
+5. Upstream Tonic server primitives
+6. Tonic-only end-to-end serve + verify
 
-- **`@glance/contracts`** is the single source of truth for request/response shapes, config schemas, and error envelopes. API and renderer import from contracts — never define their own DTOs.
-- **`@glance/api`** handles HTTP routing, auth, storage, and delegates to renderer.
-- **`@glance/renderer`** is a pure function library — takes content in, returns safe HTML out.
-- **`@glance/cli`** is a Tonic app that reads local files/stdin, uploads to the API, and prints the share URL.
+## Constraints
 
-## Tonic Contributor Prerequisites
-
-The CLI uses Tonic stdlib primitives (`System.read_text`, `System.http_request`, etc.) contributed upstream. See:
-- Tonic docs: `/home/mobrienv/projects/tonic/docs/system-stdlib.md`
-- Upstream dep tracking: `.ralph/specs/glance-secure-render-share/upstream-tonic-deps.md`
+- Crypto/signing must use Rust-backed wrappers (`System.random_token`, `System.hmac_sha256_hex`).
+- No custom crypto algorithm implementations in Tonic-layer code.
+- Final release must run without Node runtime in product execution path.

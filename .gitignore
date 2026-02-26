@@ -6,6 +6,7 @@ dist/
 .ralph/diagnostics/
 .ralph/events-*.jsonl
 .ralph/loop.lock
+.ralph/loops.json
 .ralph/watchdog.lock
 .ralph/watchdog.pid
 .ralph/current-events

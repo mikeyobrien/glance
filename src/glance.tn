@@ -1,0 +1,47 @@
+defmodule Glance do
+  def run() do
+    case find_command(System.argv()) do
+      "help" -> ok(usage())
+      "share" -> err("share: strict tonic-only pipeline scaffolded; implementation pending")
+      "serve" -> err("serve: blocked on tonic server primitives (see .ralph/specs/glance-tonic-only/tasks/task-05-upstream-tonic-server-primitives.code-task.md)")
+      "status" -> ok(%{mode: :strict_tonic_only, state: :scaffolded})
+      "revoke" -> err("revoke: strict tonic-only pipeline scaffolded; implementation pending")
+      _ -> err("unknown command. run with 'help' for usage")
+    end
+  end
+
+  def find_command(argv) do
+    case argv do
+      [] -> "help"
+      [token | rest] ->
+        case token_to_command(token) do
+          "none" -> find_command(rest)
+          command -> command
+        end
+      _ -> "help"
+    end
+  end
+
+  def token_to_command(token) do
+    case token do
+      "help" -> "help"
+      "share" -> "share"
+      "serve" -> "serve"
+      "status" -> "status"
+      "revoke" -> "revoke"
+      _ -> "none"
+    end
+  end
+
+  def usage() do
+    %{
+      app: :glance,
+      mode: :strict_tonic_only,
+      commands: ["share", "serve", "status", "revoke"],
+      notes: [
+        "No Node/TypeScript runtime in final execution path",
+        "Crypto/signing must use Rust-backed tonic System wrappers"
+      ]
+    }
+  end
+end
