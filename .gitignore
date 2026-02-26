@@ -1,0 +1,17 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.local
+.ralph/diagnostics/
+.ralph/events-*.jsonl
+.ralph/loop.lock
+.ralph/watchdog.lock
+.ralph/watchdog.pid
+.ralph/current-events
+.ralph/current-loop-id
+.ralph/watchdog-ralph-loop.sh
+*.lock
+!package-lock.json
+.tonic/cache/
+.pi/
