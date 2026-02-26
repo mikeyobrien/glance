@@ -40,27 +40,73 @@ defmodule Glance do
       "help" -> ok(usage())
       "share" -> run_share(args)
       "serve" -> err("serve: blocked on tonic server primitives (see .ralph/specs/glance-tonic-only/tasks/task-05-upstream-tonic-server-primitives.code-task.md)")
-      "status" -> run_status()
-      "revoke" -> err("revoke: strict tonic-only pipeline scaffolded; implementation pending")
+      "status" -> run_status(args)
+      "revoke" -> run_revoke(args)
       "unknown" -> err("unknown command. run with 'help' for usage")
       _ -> err("unknown command. run with 'help' for usage")
     end
   end
 
-  def run_status() do
-    ok(%{
-      mode: :strict_tonic_only,
-      state: :scaffolded,
-      implemented_commands: ["help", "status", "share"],
-      blocked_commands: ["serve", "revoke"]
-    })
+  def run_status(args) do
+    case args do
+      [id | _] -> run_view_record(id)
+      _        -> run_global_status()
+    end
+  end
+
+  def run_global_status() do
+    with base <- StoragePath.app_data_dir()? do
+      ok(%{
+        mode: :strict_tonic_only,
+        state: :render_storage_complete,
+        storage_dir: base,
+        implemented_commands: ["help", "status", "share", "revoke"],
+        blocked_commands: ["serve"]
+      })
+    end
+  end
+
+  def run_view_record(id) do
+    with record <- Storage.read(id)? do
+      ok(%{
+        command: :status,
+        status: record.status,
+        id: id,
+        mode: record.mode,
+        content_hash: record.content_hash,
+        created_at: record.created_at_s,
+        expires_at: record.expires_at_s
+      })
+    end
   end
 
   def run_share(args) do
-    with parsed <- parse_share_args(args, default_share_state())?,
-         validated <- validate_share_state(parsed)?,
-         normalized <- normalize_share_state(validated)? do
-      ok(normalized)
+    with parsed     <- parse_share_args(args, default_share_state())?,
+         validated  <- validate_share_state(parsed)?,
+         normalized <- normalize_share_state(validated)?,
+         rendered   <- Render.render(normalized.content, normalized.content_type)?,
+         stored     <- Storage.create(rendered.mode, normalized.content, rendered.content, rendered.hash, normalized.ttl_seconds)? do
+      ok(%{
+        command: :share,
+        status: :ready,
+        id: stored.id,
+        expires_at: stored.expires_at_s
+      })
+    end
+  end
+
+  def run_revoke(args) do
+    case args do
+      [id | _] ->
+        with result <- Storage.revoke(id)? do
+          ok(%{
+            command: :revoke,
+            status: :revoked,
+            id: id,
+            revoked_at: result.revoked_at_s
+          })
+        end
+      _ -> err("revoke: requires a share id as argument")
     end
   end
 

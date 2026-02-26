@@ -1,0 +1,135 @@
+# Render core: deterministic text/markdown/html-sanitized modes with SHA-256 hash.
+
+defmodule Render do
+  def render(content, mode) do
+    case content do
+      "" -> err("render: content must not be empty")
+      _ ->
+        case mode do
+          :text           -> render_text_mode(content)
+          :markdown       -> render_markdown_mode(content)
+          :html_sanitized -> render_html_mode(content)
+          :html           -> render_html_mode(content)
+          _               -> err("render: unsupported mode")
+        end
+    end
+  end
+
+  # ─── TEXT ─────────────────────────────────────────────────────────────────
+
+  def render_text_mode(content) do
+    with normalized <- normalize_text(content)?,
+         hash       <- compute_hash(normalized)? do
+      ok(%{mode: :text, content: normalized, hash: hash})
+    end
+  end
+
+  def normalize_text(content) do
+    with tmp    <- ok(render_tmp_path())?,
+         _      <- ok(System.write_text(tmp, content))?,
+         result <- ok(System.run("sed 's/\\r//g; s/[[:space:]]*$//' #{tmp} | sed -z 's/\\n\\{2,\\}$/\\n/'"))?,
+         _      <- ok(System.run("rm -f #{tmp}"))? do
+      case result do
+        %{exit_code: 0, output: out} -> ok(out)
+        _                            -> err("render: text normalization failed")
+      end
+    end
+  end
+
+  # ─── MARKDOWN ─────────────────────────────────────────────────────────────
+
+  def render_markdown_mode(content) do
+    with _          <- check_markdown_no_html(content)?,
+         normalized <- normalize_markdown(content)?,
+         hash       <- compute_hash(normalized)? do
+      ok(%{mode: :markdown, content: normalized, hash: hash})
+    end
+  end
+
+  def check_markdown_no_html(content) do
+    with tmp    <- ok(render_tmp_path())?,
+         _      <- ok(System.write_text(tmp, content))?,
+         result <- ok(System.run("grep -iqE '<[[:space:]]*(script|iframe|style)[[:space:]>]' #{tmp}"))?,
+         _      <- ok(System.run("rm -f #{tmp}"))? do
+      case result do
+        %{exit_code: 0} -> err("render: forbidden HTML tag in markdown content")
+        %{exit_code: 1} -> ok(:safe)
+        _               -> err("render: markdown safety check failed")
+      end
+    end
+  end
+
+  def normalize_markdown(content) do
+    with tmp    <- ok(render_tmp_path())?,
+         _      <- ok(System.write_text(tmp, content))?,
+         result <- ok(System.run("sed 's/\\r//g' #{tmp} | sed -E 's/^(#+)[[:space:]]+/\1 /' | sed -E 's/^(#+)([^[:space:]#])/\1 \2/' | sed -E 's/^([[:space:]]*)[*+] /\1- /' | sed -E 's/^([[:space:]]*)~~~([[:space:]]*)$/\1```\2/' | sed -E 's/[[:space:]]*$//' | sed -z 's/\\n\\{2,\\}$/\\n/'"))?,
+         _      <- ok(System.run("rm -f #{tmp}"))? do
+      case result do
+        %{exit_code: 0, output: out} -> ok(out)
+        _                            -> err("render: markdown normalization failed")
+      end
+    end
+  end
+
+  # ─── HTML SANITIZED ───────────────────────────────────────────────────────
+
+  def render_html_mode(content) do
+    with _          <- check_html_safe(content)?,
+         normalized <- normalize_html(content)?,
+         hash       <- compute_hash(normalized)? do
+      ok(%{mode: :html_sanitized, content: normalized, hash: hash})
+    end
+  end
+
+  def check_html_safe(content) do
+    with tmp     <- ok(render_tmp_path())?,
+         _       <- ok(System.write_text(tmp, content))?,
+         r_tag   <- ok(System.run("grep -iqE '<[[:space:]]*/?[[:space:]]*(script|style|iframe|object|embed|form)[[:space:]>]' #{tmp}"))?,
+         r_attr  <- ok(System.run("grep -iqE 'on[a-z]+[[:space:]]*=|javascript[[:space:]]*:' #{tmp}"))?,
+         r_allow <- ok(System.run("grep -oEi '</?[[:space:]]*[a-z0-9]+' #{tmp} | sed -E 's#</?[[:space:]]*##' | tr 'A-Z' 'a-z' | grep -Ev '^(p|div|span|strong|em|u|a|ul|ol|li|h[1-6]|br|hr|blockquote|code|pre)$'"))?,
+         _       <- ok(System.run("rm -f #{tmp}"))? do
+      case r_tag do
+        %{exit_code: 0} -> err("render: forbidden tag in HTML content")
+        %{exit_code: 1} ->
+          case r_attr do
+            %{exit_code: 0} -> err("render: forbidden attribute in HTML content")
+            %{exit_code: 1} ->
+              case r_allow do
+                %{exit_code: 0} -> err("render: disallowed tag in HTML content")
+                %{exit_code: 1} -> ok(:safe)
+                _               -> err("render: HTML allowlist check failed")
+              end
+            _ -> err("render: HTML attribute check failed")
+          end
+        _ -> err("render: HTML tag check failed")
+      end
+    end
+  end
+
+  def normalize_html(content) do
+    with tmp    <- ok(render_tmp_path())?,
+         _      <- ok(System.write_text(tmp, content))?,
+         result <- ok(System.run("sed 's/\\r//g; s/[[:space:]]*$//' #{tmp} | sed -z 's/\\n\\{2,\\}$/\\n/'"))?,
+         _      <- ok(System.run("rm -f #{tmp}"))? do
+      case result do
+        %{exit_code: 0, output: out} -> ok(out)
+        _                            -> err("render: html normalization failed")
+      end
+    end
+  end
+
+  # ─── HASH ────────────────────────────────────────────────────────────────
+
+  def compute_hash(content) do
+    case content do
+      "" -> err("render: cannot hash empty content")
+      _  -> ok(System.hmac_sha256_hex("glance-render-v1", content))
+    end
+  end
+
+  # ─── HELPERS ─────────────────────────────────────────────────────────────
+
+  def render_tmp_path() do
+    "/tmp/glance_render_#{System.random_token(16)}.tmp"
+  end
+end

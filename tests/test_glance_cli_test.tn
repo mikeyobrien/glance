@@ -46,17 +46,31 @@ defmodule GlanceCliTest do
     )
   end
 
-  def test_share_file_mode_normalizes_payload() do
+  def test_share_file_mode_creates_ready_record() do
     assert_exit_ok(
-      run_shell("#{tonic_bin()} run #{project_path()} share --file fixtures/share-file.md --type markdown --ttl 3600 | grep -q ':source_mode => :file'"),
-      "share --file should normalize with file source mode"
+      run_shell("#{tonic_bin()} run #{project_path()} share --file fixtures/share-file.md --type markdown --ttl 3600 | grep -q ':status => :ready'"),
+      "share --file should return ready status"
     )
   end
 
-  def test_share_stdin_mode_normalizes_payload() do
+  def test_share_stdin_mode_creates_ready_record() do
     assert_exit_ok(
-      run_shell("printf 'stdin-fixture' | #{tonic_bin()} run #{project_path()} share --stdin --type markdown --ttl 3600 | grep -q ':source_mode => :stdin'"),
-      "share --stdin should normalize with stdin source mode"
+      run_shell("printf 'stdin-fixture' | #{tonic_bin()} run #{project_path()} share --stdin --type markdown --ttl 3600 | grep -q ':status => :ready'"),
+      "share --stdin should return ready status"
+    )
+  end
+
+  def test_revoke_via_cli_succeeds() do
+    assert_exit_ok(
+      run_shell("printf 'revoke-fixture' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} #{tonic_bin()} run #{project_path()} revoke {} | grep -q ':status => :revoked'"),
+      "revoke should return revoked status"
+    )
+  end
+
+  def test_share_html_rejects_forbidden_script_tag() do
+    assert_exit_nonzero(
+      run_shell("printf '<p>ok</p><script>x</script>' | #{tonic_bin()} run #{project_path()} share --stdin --type html --ttl 3600"),
+      "html share should reject script tags"
     )
   end
 
@@ -74,5 +88,63 @@ defmodule GlanceCliTest do
 
   def test_share_invalid_scheme_fails() do
     assert_exit_nonzero(run_glance("share --url ftp://example.com/file --ttl 3600"), "share with unsupported URL scheme should fail")
+  end
+
+  # ─── View (status <id>) transition ──────────────────────────────────────────
+
+  def test_view_by_id_returns_record() do
+    with _ <- assert_exit_ok(
+      run_shell("printf view-test | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 > /tmp/glance_view_id.txt"),
+      "create share for view test"
+    )? do
+      assert_exit_ok(
+        run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_view_id.txt) | grep -q ':status => :ready'"),
+        "status <id> should return ready record"
+      )
+    end
+  end
+
+  # ─── Expiry transition ───────────────────────────────────────────────────────
+
+  def test_expiry_transition_marks_record_expired() do
+    with _ <- assert_exit_ok(
+      run_shell("printf expiry-test | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} sh -c 'jq .expires_at=1 $HOME/.glance/{}/metadata.json > /tmp/glance_exp_meta.json && mv /tmp/glance_exp_meta.json $HOME/.glance/{}/metadata.json && printf {} > /tmp/glance_exp_id.txt'"),
+      "create share and patch expires_at to epoch past"
+    )? do
+      assert_exit_nonzero(
+        run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_exp_id.txt)"),
+        "status on expired record should fail"
+      )
+    end
+  end
+
+  # ─── Deterministic render checks ────────────────────────────────────────────
+
+  def test_render_text_mode_content_preserved() do
+    assert_exit_ok(
+      run_shell("#{tonic_bin()} run #{project_path()} share --file #{project_path()}/fixtures/render-text.txt --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} grep 'Hello World' $HOME/.glance/{}/content.txt"),
+      "text mode artifact should contain Hello World"
+    )
+  end
+
+  def test_render_markdown_mode_normalizes_headings() do
+    assert_exit_ok(
+      run_shell("#{tonic_bin()} run #{project_path()} share --file #{project_path()}/fixtures/render-markdown.md --type markdown --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} grep '^## Heading Two Extra Space$' $HOME/.glance/{}/content.md"),
+      "markdown mode should normalize double-space heading to single space"
+    )
+  end
+
+  def test_render_markdown_rejects_script_tag() do
+    assert_exit_nonzero(
+      run_shell("printf '<script>alert(1)</script>' | #{tonic_bin()} run #{project_path()} share --stdin --type markdown --ttl 3600"),
+      "markdown mode should reject script tags"
+    )
+  end
+
+  def test_render_html_sanitized_allows_safe_tags() do
+    assert_exit_ok(
+      run_shell("#{tonic_bin()} run #{project_path()} share --file #{project_path()}/fixtures/render-html.html --type html --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} grep 'Safe paragraph content' $HOME/.glance/{}/content.html"),
+      "html sanitized mode should preserve safe paragraph content"
+    )
   end
 end

@@ -1,0 +1,5 @@
+Hello World  
+Line two has trailing spaces   
+Line three is fine
+Mixed endings here
+Last line with tabs	and spaces   
