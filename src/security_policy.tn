@@ -1,0 +1,97 @@
+# Security policy module: TTL bounds, payload size limits, record state checks.
+# All checks are deterministic and return consistent error messages.
+
+defmodule SecurityPolicy do
+  # TTL bounds in seconds.
+  def min_ttl_seconds() do
+    60
+  end
+
+  def max_ttl_seconds() do
+    604800
+  end
+
+  # Payload size limit: 2 MB.
+  def max_payload_bytes() do
+    2097152
+  end
+
+  # Validate and clamp a TTL value to the enforced bounds [min, max].
+  # Returns ok(%{requested, enforced, reason}) where reason is:
+  #   :accepted       — value was within bounds
+  #   :below_minimum  — value was clamped up to min_ttl
+  #   :exceeds_maximum — value was clamped down to max_ttl
+  def enforce_ttl(ttl) do
+    case ttl do
+      t when t < 60     -> ok(%{requested: t, enforced: 60, reason: :below_minimum})
+      t when t > 604800 -> ok(%{requested: t, enforced: 604800, reason: :exceeds_maximum})
+      t                 -> ok(%{requested: t, enforced: t, reason: :accepted})
+    end
+  end
+
+  # Validate that the content payload is within size bounds.
+  # Empty content is rejected before the byte-size check.
+  # Uses Python to count bytes (byte-accurate for multi-byte content).
+  def validate_payload_size(content) do
+    case content do
+      "" -> err("policy: payload must not be empty")
+      _  -> check_payload_byte_size(content)
+    end
+  end
+
+  def check_payload_byte_size(content) do
+    with tmp         <- ok("/tmp/glance_psize_#{System.random_token(16)}")?,
+         _           <- ok(System.write_text(tmp, content))?,
+         script_path <- ok("/tmp/glance_psize_py_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import os, sys
+size = os.path.getsize('#{tmp}')
+os.remove('#{tmp}')
+if size > 2097152:
+    sys.exit(1)
+else:
+    sys.stdout.write('ok')
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      case result do
+        %{exit_code: 0} -> ok(:ok)
+        _               -> err("policy: payload exceeds 2097152 bytes")
+      end
+    end
+  end
+
+  # Check that a record has not expired.
+  # Both expires_at_s and current_time_s are compared as integers via Python.
+  def check_not_expired(expires_at_s, current_time_s) do
+    with script_path <- ok("/tmp/glance_expchk_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import sys
+try:
+    expired = int(#{current_time_s}) >= int('#{expires_at_s}')
+    sys.exit(1 if expired else 0)
+except Exception:
+    sys.exit(1)
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      case result do
+        %{exit_code: 0} -> ok(:ok)
+        _               -> err("policy: record has expired")
+      end
+    end
+  end
+
+  # Check that a record status is not revoked or consumed.
+  def check_not_revoked(record_status) do
+    case record_status do
+      "revoked"  -> err("policy: record has been revoked")
+      "expired"  -> err("policy: record has expired")
+      "consumed" -> err("policy: record has been consumed (burn-after-read)")
+      "ready"    -> ok(:ok)
+      _          -> err("policy: invalid record status")
+    end
+  end
+end

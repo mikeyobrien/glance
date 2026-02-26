@@ -1,0 +1,53 @@
+# Auth module: owner-scoped API key verification.
+# API key format: "key_<owner_id>_<random_suffix>"
+# Ownership is encoded in the key; no external key store required.
+
+defmodule Auth do
+  # Verify that an API key belongs to the expected record owner.
+  # Returns ok(:authorized) on match, err(reason) on mismatch or invalid format.
+  def verify_ownership(api_key, record_owner_id) do
+    with result <- extract_owner_id(api_key)? do
+      case result == record_owner_id do
+        true -> ok(:authorized)
+        _    -> err("auth: access denied (owner mismatch)")
+      end
+    end
+  end
+
+  # Extract owner_id from an API key.
+  # Key format: "key_<owner_id>_<random_suffix>"
+  # Uses Python split to handle owner_ids that are simple alphanumeric strings.
+  def extract_owner_id(api_key) do
+    with script_path <- ok("/tmp/glance_authkey_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import sys
+key = '#{api_key}'
+parts = key.split('_', 2)
+if len(parts) != 3 or parts[0] != 'key':
+    sys.exit(1)
+sys.stdout.write(parts[1])
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      case result do
+        %{exit_code: 0, output: owner_id} -> ok(owner_id)
+        _                                 -> err("auth: invalid API key format")
+      end
+    end
+  end
+
+  # Check environment for a GLANCE_API_KEY fallback.
+  def check_env_api_key() do
+    case System.env("GLANCE_API_KEY") do
+      nil -> err("auth: missing API key (set GLANCE_API_KEY or pass Authorization header)")
+      key -> ok(key)
+    end
+  end
+
+  # Generate a new API key for an owner.
+  # Format: "key_<owner_id>_<random_suffix>"
+  def gen_api_key(owner_id) do
+    ok("key_#{owner_id}_#{System.random_token(16)}")
+  end
+end

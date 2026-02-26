@@ -67,7 +67,9 @@ defmodule Glance do
   end
 
   def run_view_record(id) do
-    with record <- Storage.read(id)? do
+    with record <- Storage.read(id)?,
+         _      <- maybe_burn_record(id, record.burn_after_read)?,
+         _      <- ok(AuditLog.log_view_event(id, "local"))? do
       ok(%{
         command: :status,
         status: record.status,
@@ -80,12 +82,27 @@ defmodule Glance do
     end
   end
 
+  # If burn_after_read is "true", atomically mark the record as consumed.
+  def maybe_burn_record(id, burn_flag) do
+    case burn_flag do
+      "true" ->
+        with _ <- Storage.mark_burned(id)?,
+             _ <- ok(AuditLog.log_burn_event(id, "local"))? do
+          ok(:burned)
+        end
+      _ -> ok(:no_burn)
+    end
+  end
+
   def run_share(args) do
     with parsed     <- parse_share_args(args, default_share_state())?,
          validated  <- validate_share_state(parsed)?,
-         normalized <- normalize_share_state(validated)?,
+         ttl_policy <- SecurityPolicy.enforce_ttl(validated.ttl_seconds)?,
+         normalized <- normalize_share_state(%{validated | ttl_seconds: ttl_policy.enforced})?,
+         _          <- SecurityPolicy.validate_payload_size(normalized.content)?,
          rendered   <- Render.render(normalized.content, normalized.content_type)?,
-         stored     <- Storage.create(rendered.mode, normalized.content, rendered.content, rendered.hash, normalized.ttl_seconds)? do
+         stored     <- Storage.create_with_burn(rendered.mode, normalized.content, rendered.content, rendered.hash, ttl_policy.enforced, normalized.burn_after_read)?,
+         _          <- ok(AuditLog.log_share_event(stored.id, "local", rendered.mode, ttl_policy.enforced))? do
       ok(%{
         command: :share,
         status: :ready,
@@ -98,7 +115,8 @@ defmodule Glance do
   def run_revoke(args) do
     case args do
       [id | _] ->
-        with result <- Storage.revoke(id)? do
+        with result <- Storage.revoke(id)?,
+             _      <- ok(AuditLog.log_revoke_event(id, "local"))? do
           ok(%{
             command: :revoke,
             status: :revoked,
@@ -116,7 +134,8 @@ defmodule Glance do
       source_ref: nil,
       content_type: :auto,
       ttl_input: "3600",
-      ttl_seconds: 3600
+      ttl_seconds: 3600,
+      burn_after_read: false
     }
   end
 
@@ -150,6 +169,8 @@ defmodule Glance do
       ["--ttl"] -> err("share: --ttl requires one of 60|300|900|1800|3600|21600|86400|604800")
       ["--ttl", ttl_value | rest] ->
         parse_share_args(rest, %{state | ttl_input: ttl_value})
+      ["--burn" | rest] ->
+        parse_share_args(rest, %{state | burn_after_read: true})
       [other | _] -> err("share: unsupported argument '#{other}'")
       _ -> err("share: invalid argument shape")
     end
@@ -206,6 +227,7 @@ defmodule Glance do
         source_ref: state.source_ref,
         content_type: resolved_content_type,
         ttl_seconds: state.ttl_seconds,
+        burn_after_read: state.burn_after_read,
         content: content
       })
     end
@@ -283,9 +305,9 @@ defmodule Glance do
       mode: :strict_tonic_only,
       commands: ["share", "serve", "status", "revoke"],
       share_usage: [
-        "share --file <path> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]",
-        "share --stdin [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]",
-        "share --url <https://...> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800]"
+        "share --file <path> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]",
+        "share --stdin [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]",
+        "share --url <https://...> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]"
       ],
       notes: [
         "No Node/TypeScript runtime in final execution path",

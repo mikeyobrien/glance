@@ -1,0 +1,107 @@
+# Audit log module: structured security event logging.
+# IMPORTANT: Events contain NO content, hashes, API keys, or signatures.
+# Fields: id, operation, owner_id, timestamp, status, reason, mode, ttl_seconds only.
+# Events are written to stderr to avoid polluting command stdout.
+# JSON is built via Python to avoid escaped-quote issues in Tonic string literals.
+
+defmodule AuditLog do
+  # Get current Unix timestamp as string using a Python script.
+  def current_time_str() do
+    with script_path <- ok("/tmp/glance_ts_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import time, sys
+sys.stdout.write(str(int(time.time())))
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      case result do
+        %{exit_code: 0, output: ts} -> ok(ts)
+        _                           -> ok("0")
+      end
+    end
+  end
+
+  # Log a share/create operation.
+  def log_share_event(id, owner_id, mode, ttl_seconds) do
+    with ts <- current_time_str()? do
+      emit_audit_event(id, "share", owner_id, ts, "success", "record created", "#{mode}", "#{ttl_seconds}")
+    end
+  end
+
+  # Log a view/read operation.
+  def log_view_event(id, owner_id) do
+    with ts <- current_time_str()? do
+      emit_audit_event(id, "view", owner_id, ts, "success", "record accessed", "", "")
+    end
+  end
+
+  # Log a revoke operation.
+  def log_revoke_event(id, owner_id) do
+    with ts <- current_time_str()? do
+      emit_audit_event(id, "revoke", owner_id, ts, "success", "record revoked", "", "")
+    end
+  end
+
+  # Log a burn-after-read transition.
+  def log_burn_event(id, owner_id) do
+    with ts <- current_time_str()? do
+      emit_audit_event(id, "burn_after_read", owner_id, ts, "success", "record consumed and burned", "", "")
+    end
+  end
+
+  # Log an auth check event.
+  def log_auth_event(id, owner_id, success, reason) do
+    with ts     <- current_time_str()?,
+         status <- ok(auth_status_str(success))? do
+      emit_audit_event(id, "auth_check", owner_id, ts, status, reason, "", "")
+    end
+  end
+
+  # Log a policy rejection.
+  def log_policy_rejection(id, owner_id, reason) do
+    with ts <- current_time_str()? do
+      emit_audit_event(id, "policy_check", owner_id, ts, "rejected", reason, "", "")
+    end
+  end
+
+  def auth_status_str(success) do
+    case success do
+      true  -> "success"
+      false -> "failure"
+      _     -> "unknown"
+    end
+  end
+
+  # Emit a structured JSON audit event to ~/.glance/audit.log.
+  # Uses Python json.dumps to avoid escaped-quote issues in Tonic strings.
+  # All fields are safe: no content, hash, key, or signature data.
+  # Note: System.run always captures subprocess stdout+stderr (see Tonic interop),
+  # so we write to a dedicated log file rather than stderr.
+  def emit_audit_event(id, operation, owner_id, timestamp, status, reason, mode, ttl_seconds) do
+    with base        <- StoragePath.app_data_dir()?,
+         _           <- ok(System.ensure_dir(base))?,
+         script_path <- ok("/tmp/glance_audit_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import json
+event = {
+    'audit': True,
+    'id': '#{id}',
+    'operation': '#{operation}',
+    'owner_id': '#{owner_id}',
+    'timestamp': #{timestamp},
+    'status': '#{status}',
+    'reason': '#{reason}',
+    'mode': '#{mode}',
+    'ttl_seconds': '#{ttl_seconds}'
+}
+with open('#{base}/audit.log', 'a') as f:
+    f.write(json.dumps(event) + chr(10))
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         _      <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      ok(:logged)
+    end
+  end
+end

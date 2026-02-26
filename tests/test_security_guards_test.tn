@@ -1,0 +1,243 @@
+defmodule SecurityGuardsTest do
+  def tonic_bin() do
+    "/home/mobrienv/projects/tonic/target/debug/tonic"
+  end
+
+  def project_path() do
+    host_call(:sys_cwd)
+  end
+
+  def run_glance(args) do
+    host_call(:sys_run, "#{tonic_bin()} run #{project_path()} #{args}")
+  end
+
+  def run_shell(command) do
+    host_call(:sys_run, command)
+  end
+
+  def assert_exit_ok(result, message) do
+    case result do
+      %{exit_code: 0} -> ok(:ok)
+      %{exit_code: code, output: output} -> err("#{message}; exit=#{code}; output=#{output}")
+      _ -> err("#{message}; unexpected result shape")
+    end
+  end
+
+  def assert_exit_nonzero(result, message) do
+    case result do
+      %{exit_code: code} ->
+        case code == 0 do
+          true  -> err("#{message}; expected non-zero exit")
+          false -> ok(:ok)
+          _     -> err("#{message}; expected non-zero exit")
+        end
+      _ -> err("#{message}; unexpected result shape")
+    end
+  end
+
+  # ─── TTL Policy Enforcement Tests ─────────────────────────────────────────
+
+  def test_ttl_policy_accepts_valid_minimum() do
+    # 60 seconds is the minimum allowed TTL
+    assert_exit_ok(
+      run_shell("printf 'ttl-min-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 60 | grep -q ':status => :ready'"),
+      "share with ttl=60 (minimum boundary) should succeed"
+    )
+  end
+
+  def test_ttl_policy_accepts_valid_maximum() do
+    # 604800 seconds = 7 days, is the maximum allowed TTL
+    assert_exit_ok(
+      run_shell("printf 'ttl-max-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 604800 | grep -q ':status => :ready'"),
+      "share with ttl=604800 (7 day maximum) should succeed"
+    )
+  end
+
+  def test_ttl_policy_accepts_midrange_value() do
+    assert_exit_ok(
+      run_shell("printf 'ttl-mid-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -q ':status => :ready'"),
+      "share with ttl=3600 (1 hour) should succeed"
+    )
+  end
+
+  def test_ttl_policy_rejects_non_numeric_input() do
+    assert_exit_nonzero(
+      run_glance("share --stdin --type text --ttl abc"),
+      "share with non-numeric ttl should fail"
+    )
+  end
+
+  def test_ttl_policy_rejects_out_of_allowlist_value() do
+    # 12 is below minimum and not in the allowlist
+    assert_exit_nonzero(
+      run_glance("share --stdin --type text --ttl 12"),
+      "share with ttl=12 (not in allowlist) should fail"
+    )
+  end
+
+  # ─── Payload Size Validation Tests ────────────────────────────────────────
+
+  def test_payload_validation_accepts_small_content() do
+    assert_exit_ok(
+      run_shell("printf 'small payload content' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -q ':status => :ready'"),
+      "share with small payload should succeed"
+    )
+  end
+
+  def test_payload_validation_rejects_empty_content() do
+    # Empty stdin should be rejected by payload validation
+    assert_exit_nonzero(
+      run_shell("printf '' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600"),
+      "share with empty payload should fail"
+    )
+  end
+
+  def test_payload_validation_rejects_oversized_content() do
+    # Generate 3 MB content (3145728 bytes) and share; should fail with size policy error
+    assert_exit_nonzero(
+      run_shell("python3 -c 'import sys; sys.stdout.write(chr(120) * 3145728)' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600"),
+      "share with 3MB payload should be rejected by size policy"
+    )
+  end
+
+  # ─── Audit Log Tests ──────────────────────────────────────────────────────
+
+  def test_audit_share_event_logged() do
+    # Share command writes audit event to ~/.glance/audit.log
+    assert_exit_ok(
+      run_shell("printf 'audit-log-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 && grep -q operation $HOME/.glance/audit.log"),
+      "share should write audit event with 'operation' field to audit.log"
+    )
+  end
+
+  def test_audit_share_event_has_audit_marker() do
+    # Audit events have an 'audit' boolean field (from Python json.dumps)
+    assert_exit_ok(
+      run_shell("printf 'audit-marker-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 && grep -q audit $HOME/.glance/audit.log"),
+      "share audit event in audit.log should contain 'audit' field"
+    )
+  end
+
+  def test_audit_revoke_event_logged() do
+    # Revoke command writes audit event with 'revoke' operation to audit.log
+    assert_exit_ok(
+      run_shell("printf 'audit-revoke-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 | xargs -I{} sh -c '#{tonic_bin()} run #{project_path()} revoke {} && grep -q revoke $HOME/.glance/audit.log'"),
+      "revoke should write audit event containing 'revoke' to audit.log"
+    )
+  end
+
+  def test_audit_event_no_content_leakage() do
+    # Audit events must not contain the raw content string
+    with _ <- assert_exit_ok(
+      run_shell("printf 'NOSECRET_XYZ789' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600"),
+      "share should succeed for content leakage test"
+    )? do
+      assert_exit_nonzero(
+        run_shell("grep -q NOSECRET_XYZ789 $HOME/.glance/audit.log"),
+        "audit.log must not contain raw content string"
+      )
+    end
+  end
+
+  def test_audit_event_not_on_stdout() do
+    # Audit goes to file; stdout should contain only the Tonic result map
+    assert_exit_nonzero(
+      run_shell("printf 'stdout-sep-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -q 'audit.*true'"),
+      "audit event should not appear on stdout"
+    )
+  end
+
+  # ─── Burn-After-Read Tests ─────────────────────────────────────────────────
+
+  def test_burn_flag_creates_ready_record() do
+    assert_exit_ok(
+      run_shell("printf 'burn-create-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 --burn | grep -q ':status => :ready'"),
+      "share with --burn flag should create a ready record"
+    )
+  end
+
+  def test_burn_flag_record_has_id() do
+    assert_exit_ok(
+      run_shell("printf 'burn-id-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 --burn | grep -q 'glance_'"),
+      "share with --burn flag should return a glance_ id"
+    )
+  end
+
+  def test_burn_after_read_first_view_succeeds() do
+    with _ <- assert_exit_ok(
+      run_shell("printf 'bar-first' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 --burn | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 > /tmp/glance_bar_id.txt"),
+      "create burn-after-read record"
+    )? do
+      assert_exit_ok(
+        run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_bar_id.txt) | grep -q ':status => :ready'"),
+        "first view of burn-after-read record should return ready"
+      )
+    end
+  end
+
+  def test_burn_after_read_second_view_fails() do
+    # Create record, view once (burns it), view again (should fail)
+    with _ <- assert_exit_ok(
+      run_shell("printf 'bar-second' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 --burn | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 > /tmp/glance_bar2_id.txt"),
+      "create burn-after-read record for second-view test"
+    )?,
+         _ <- assert_exit_ok(
+           run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_bar2_id.txt) > /dev/null"),
+           "first view should succeed (burn trigger)"
+         )? do
+      assert_exit_nonzero(
+        run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_bar2_id.txt)"),
+        "second view of burn-after-read record should fail"
+      )
+    end
+  end
+
+  def test_burn_after_read_audit_event_logged() do
+    # Viewing a burn-after-read record should write a burn_after_read audit event
+    with _ <- assert_exit_ok(
+      run_shell("printf 'bar-audit' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 --burn | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 > /tmp/glance_bar_audit_id.txt"),
+      "create burn-after-read record for audit test"
+    )?,
+         _ <- assert_exit_ok(
+           run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_bar_audit_id.txt)"),
+           "view burn-after-read record to trigger burn audit"
+         )? do
+      assert_exit_ok(
+        run_shell("grep -q burn $HOME/.glance/audit.log"),
+        "audit.log should contain 'burn' event after viewing burn-after-read record"
+      )
+    end
+  end
+
+  # ─── General Security Behavior Tests ─────────────────────────────────────
+
+  def test_share_returns_id_and_expiry() do
+    assert_exit_ok(
+      run_shell("printf 'sec-behavior-test' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -q ':expires_at'"),
+      "share result should include :expires_at field"
+    )
+  end
+
+  def test_share_without_source_fails_deterministically() do
+    assert_exit_nonzero(
+      run_glance("share --ttl 3600"),
+      "share without source should fail with clear error"
+    )
+  end
+
+  def test_revoke_prevents_subsequent_view() do
+    with _ <- assert_exit_ok(
+      run_shell("printf 'revoke-sec' | #{tonic_bin()} run #{project_path()} share --stdin --type text --ttl 3600 | grep -o 'glance_[A-Za-z0-9_-]*' | head -n1 > /tmp/glance_rev_id.txt"),
+      "create record for revoke test"
+    )?,
+         _ <- assert_exit_ok(
+           run_shell("#{tonic_bin()} run #{project_path()} revoke $(cat /tmp/glance_rev_id.txt) | grep -q ':status => :revoked'"),
+           "revoke should succeed"
+         )? do
+      assert_exit_nonzero(
+        run_shell("#{tonic_bin()} run #{project_path()} status $(cat /tmp/glance_rev_id.txt)"),
+        "view of revoked record should fail"
+      )
+    end
+  end
+end

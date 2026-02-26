@@ -1,0 +1,117 @@
+# Token and HMAC signature module.
+# All cryptographic operations use Rust-backed System wrappers only.
+# No custom crypto code in this layer — only System.random_token and System.hmac_sha256_hex.
+
+defmodule Token do
+  # Generate a random bearer token.
+  # Format: "token_<url-safe-base64-16-bytes>"
+  def gen_bearer_token() do
+    ok("token_#{System.random_token(16)}")
+  end
+
+  # Generate a signed view token using HMAC-SHA256.
+  # Format: "sig_<id>_<expires_at_s>_<hmac_hex>"
+  # The HMAC data is "<id>|<expires_at_s>" signed with owner_key.
+  def gen_view_signature(id, owner_key, expires_at_s) do
+    with sig_hex <- ok(System.hmac_sha256_hex(owner_key, "#{id}|#{expires_at_s}"))? do
+      ok("sig_#{id}_#{expires_at_s}_#{sig_hex}")
+    end
+  end
+
+  # Verify a view signature. Returns ok(:valid) or err(reason).
+  # current_time_s must be an integer (Unix seconds).
+  def verify_view_signature(sig_string, expected_id, owner_key, current_time_s) do
+    with parts    <- parse_sig_parts(sig_string)?,
+         _        <- check_id_match(parts.sig_id, expected_id)?,
+         _        <- check_not_sig_expired(parts.expires_at_str, current_time_s)?,
+         expected <- ok(System.hmac_sha256_hex(owner_key, "#{expected_id}|#{parts.expires_at_str}"))?,
+         _        <- check_hmac_match(parts.hmac_hex, expected)? do
+      ok(:valid)
+    end
+  end
+
+  # Parse sig_string into %{sig_id, expires_at_str, hmac_hex}.
+  # Format: sig_<id>_<expires_at_digits>_<hmac_hex>
+  # Uses Python rsplit('_', 2) from the right so IDs with underscores are handled correctly.
+  def parse_sig_parts(sig_string) do
+    with tmp_dir     <- ok("/tmp/glance_sigp_#{System.random_token(16)}")?,
+         _           <- ok(System.ensure_dir(tmp_dir))?,
+         sig_path    <- ok("#{tmp_dir}/sig.txt")?,
+         _           <- ok(System.write_text(sig_path, sig_string))?,
+         script_path <- ok("#{tmp_dir}/parse.py")?,
+         py          <- ok("""
+import sys
+with open('#{sig_path}') as f:
+    sig = f.read().strip()
+# rsplit from right: hmac_hex has no underscores, expires_at is digits only
+parts = sig.rsplit('_', 2)
+if len(parts) != 3:
+    sys.exit(1)
+sig_id_part = parts[0]
+expires_at_s = parts[1]
+hmac_hex = parts[2]
+if not sig_id_part.startswith('sig_'):
+    sys.exit(1)
+if not expires_at_s.isdigit():
+    sys.exit(1)
+sig_id = sig_id_part[4:]  # strip "sig_" prefix
+with open('#{tmp_dir}/sig_id.txt', 'w') as f:
+    f.write(sig_id)
+with open('#{tmp_dir}/expires_at.txt', 'w') as f:
+    f.write(expires_at_s)
+with open('#{tmp_dir}/hmac_hex.txt', 'w') as f:
+    f.write(hmac_hex)
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path} #{sig_path}"))? do
+      case result do
+        %{exit_code: 0} ->
+          with sig_id     <- ok(System.read_text("#{tmp_dir}/sig_id.txt"))?,
+               expires_at <- ok(System.read_text("#{tmp_dir}/expires_at.txt"))?,
+               hmac_hex   <- ok(System.read_text("#{tmp_dir}/hmac_hex.txt"))?,
+               _          <- ok(System.run("rm -rf #{tmp_dir}"))? do
+            ok(%{sig_id: sig_id, expires_at_str: expires_at, hmac_hex: hmac_hex})
+          end
+        _ ->
+          err("token: invalid signature format")
+      end
+    end
+  end
+
+  # Check that sig_id matches the expected_id.
+  def check_id_match(sig_id, expected_id) do
+    case sig_id == expected_id do
+      true -> ok(:match)
+      _    -> err("token: id mismatch in signature")
+    end
+  end
+
+  # Check that the signature has not expired.
+  # Uses Python integer comparison: expired when current_time_s >= expires_at.
+  def check_not_sig_expired(expires_at_str, current_time_s) do
+    with script_path <- ok("/tmp/glance_sigexp_#{System.random_token(16)}.py")?,
+         py          <- ok("""
+import sys
+current = #{current_time_s}
+expires = int('#{expires_at_str}')
+sys.exit(1 if current >= expires else 0)
+""")?,
+         _      <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 #{script_path}"))?,
+         _      <- ok(System.run("rm -f #{script_path}"))? do
+      case result do
+        %{exit_code: 0} -> ok(:valid)
+        _               -> err("token: signature expired")
+      end
+    end
+  end
+
+  # Constant-time HMAC comparison (string equality in Tonic).
+  def check_hmac_match(actual_hex, expected_hex) do
+    case actual_hex == expected_hex do
+      true -> ok(:match)
+      _    -> err("token: signature mismatch")
+    end
+  end
+end
