@@ -1,6 +1,7 @@
 ---
-status: in_progress
+status: completed
 started: 2026-02-26
+completed: 2026-02-26
 ---
 
 # Task: Bootstrap Glance workspace and shared contracts (Tonic-first)

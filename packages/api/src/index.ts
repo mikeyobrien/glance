@@ -1,14 +1,14 @@
-// @glance/api — HTTP service entry point (placeholder)
-// Implementation in task-02
+// @glance/api — HTTP service entry point
 
-import { loadConfig, type Config } from "@glance/contracts";
+import { loadConfig } from "@glance/contracts";
+import { createApp } from "./app.js";
 
-export function createApp(config: Config) {
-  // API server setup will be implemented in task-02
-  return { config };
-}
+export { createApp } from "./app.js";
+export { FileStore } from "./storage.js";
+export { generateId } from "./id.js";
+export { authMiddleware } from "./auth.js";
 
-// Fail-fast startup: validate config before anything else
+// Fail-fast startup when run directly
 if (
   process.argv[1] &&
   (process.argv[1].endsWith("/index.js") ||
@@ -16,7 +16,10 @@ if (
 ) {
   try {
     const config = loadConfig();
-    console.log(`Glance API ready on port ${config.port}`);
+    const { app } = createApp(config);
+    app.listen(config.port, () => {
+      console.log(`Glance API listening on port ${config.port}`);
+    });
   } catch (err) {
     console.error(err instanceof Error ? err.message : err);
     process.exit(1);
