@@ -46,6 +46,8 @@ export const RenderMetadataSchema = z.object({
   mode: RenderMode,
   sizeBytes: z.number().int().nonnegative(),
   revokedAt: z.string().datetime().nullable(),
+  burnAfterRead: z.boolean().default(false),
+  consumedAt: z.string().datetime().nullable().default(null),
 });
 
 export type RenderMetadata = z.infer<typeof RenderMetadataSchema>;

@@ -29,6 +29,8 @@ function makeMeta(overrides: Partial<RenderMetadata> = {}): RenderMetadata {
     mode: "public",
     sizeBytes: 5,
     revokedAt: null,
+    burnAfterRead: false,
+    consumedAt: null,
     ...overrides,
   };
 }

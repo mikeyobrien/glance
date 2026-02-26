@@ -4,9 +4,13 @@ import { loadConfig } from "@glance/contracts";
 import { createApp } from "./app.js";
 
 export { createApp } from "./app.js";
+export type { AppOptions } from "./app.js";
 export { FileStore } from "./storage.js";
 export { generateId } from "./id.js";
 export { authMiddleware } from "./auth.js";
+export { createSignature, verifySignature, deriveSigningSecret } from "./signing.js";
+export { createRateLimiter } from "./rate-limit.js";
+export type { RateLimitConfig } from "./rate-limit.js";
 
 // Fail-fast startup when run directly
 if (

@@ -27,6 +27,8 @@ describe("FileStore", () => {
     mode: "public",
     sizeBytes: 11,
     revokedAt: null,
+    burnAfterRead: false,
+    consumedAt: null,
   };
 
   describe("writeRaw + readRaw", () => {

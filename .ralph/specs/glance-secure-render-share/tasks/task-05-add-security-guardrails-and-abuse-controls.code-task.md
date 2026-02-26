@@ -1,5 +1,6 @@
 ---
-status: pending
+status: completed
+completed: 2026-02-26
 ---
 
 # Task: Add security guardrails and abuse controls

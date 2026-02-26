@@ -13,6 +13,7 @@ export const ConfigSchema = z.object({
   ttlMaxSeconds: z.number().int().min(60).default(604_800),
   port: z.number().int().min(1).max(65535).default(3000),
   storagePath: z.string().default("./data"),
+  signingSecret: z.string().min(16, "signingSecret must be at least 16 characters").optional(),
 });
 
 export type Config = z.infer<typeof ConfigSchema>;
@@ -50,6 +51,7 @@ export function loadConfig(): Config {
 
   const stringFields: Array<{ envKey: string; field: string }> = [
     { envKey: "GLANCE_STORAGE_PATH", field: "storagePath" },
+    { envKey: "GLANCE_SIGNING_SECRET", field: "signingSecret" },
   ];
 
   for (const { envKey, field } of stringFields) {
@@ -83,6 +85,7 @@ function fieldToEnvKey(field: string): string {
     ttlMaxSeconds: "GLANCE_TTL_MAX_SECONDS",
     port: "GLANCE_PORT",
     storagePath: "GLANCE_STORAGE_PATH",
+    signingSecret: "GLANCE_SIGNING_SECRET",
   };
   return mapping[field] ?? `GLANCE_${field.toUpperCase()}`;
 }
