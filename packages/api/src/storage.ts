@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { RenderMetadata } from "@glance/contracts";
 
@@ -65,5 +65,30 @@ export class FileStore {
   ): Promise<void> {
     await this.writeRaw(id, content);
     await this.writeMeta(meta);
+  }
+
+  /**
+   * List all render IDs by scanning the meta directory.
+   * Returns an empty array if the meta dir doesn't exist yet.
+   */
+  async listMetaIds(): Promise<string[]> {
+    try {
+      const files = await readdir(this.metaDir);
+      return files
+        .filter((f) => f.endsWith(".json"))
+        .map((f) => f.replace(/\.json$/, ""));
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
+  }
+
+  /**
+   * Delete a render's raw content and metadata files.
+   * Silently ignores already-deleted files (idempotent).
+   */
+  async deleteRender(id: string): Promise<void> {
+    await rm(join(this.rawDir, id), { force: true });
+    await rm(join(this.metaDir, `${id}.json`), { force: true });
   }
 }

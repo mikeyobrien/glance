@@ -11,6 +11,9 @@ export { authMiddleware } from "./auth.js";
 export { createSignature, verifySignature, deriveSigningSecret } from "./signing.js";
 export { createRateLimiter } from "./rate-limit.js";
 export type { RateLimitConfig } from "./rate-limit.js";
+export { createCleanupJob } from "./cleanup.js";
+export type { CleanupResult, CleanupJob } from "./cleanup.js";
+export { requestLogger } from "./logger.js";
 
 // Fail-fast startup when run directly
 if (
