@@ -1,18 +1,12 @@
-node_modules/
-dist/
-*.tsbuildinfo
 .env
 .env.local
-.ralph/diagnostics/
-.ralph/events-*.jsonl
-.ralph/loop.lock
-.ralph/loops.json
-.ralph/watchdog.lock
-.ralph/watchdog.pid
-.ralph/current-events
-.ralph/current-loop-id
-.ralph/watchdog-ralph-loop.sh
-*.lock
-!package-lock.json
+
+# Local tool/runtime artifacts
 .tonic/cache/
+.glance/
 .pi/
+.ralph/
+
+# Generic scratch
+dist/
+*.tsbuildinfo
