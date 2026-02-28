@@ -86,13 +86,12 @@ defmodule Serve do
 
   def is_api_status_path(path) do
     with script_path <- ok("/tmp/glance_path.py")?,
-         py <- ok("""
+         _ <- ok(System.write_text(script_path, """
 import sys
 path = '#{path}'
 if path.startswith('/v1/renders/') and len(path) > 12:
     sys.stdout.write(path[12:])
-"""),
-         _ <- ok(System.write_text(script_path, py))?,
+"""))?,
          result <- ok(System.run("python3 /tmp/glance_path.py"))?,
          _ <- ok(System.run("rm -f /tmp/glance_path.py"))? do
       case result do
@@ -108,13 +107,12 @@ if path.startswith('/v1/renders/') and len(path) > 12:
 
   def is_view_path(path) do
     with script_path <- ok("/tmp/glance_path.py")?,
-         py <- ok("""
+         _ <- ok(System.write_text(script_path, """
 import sys
 path = '#{path}'
 if path.startswith('/p/') and len(path) > 3:
     sys.stdout.write(path[3:])
-"""),
-         _ <- ok(System.write_text(script_path, py))?,
+"""))?,
          result <- ok(System.run("python3 /tmp/glance_path.py"))?,
          _ <- ok(System.run("rm -f /tmp/glance_path.py"))? do
       case result do
