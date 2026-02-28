@@ -1,0 +1,138 @@
+defmodule ServeE2ETest do
+  def tonic_bin() do
+    "/home/mobrienv/projects/tonic/target/debug/tonic"
+  end
+
+  def project_path() do
+    host_call(:sys_cwd)
+  end
+
+  def run_shell(command) do
+    host_call(:sys_run, command)
+  end
+
+  def assert_exit_ok(result, message) do
+    case result do
+      %{exit_code: 0} -> ok(:ok)
+      %{exit_code: code, output: output} -> err("#{message}; exit=#{code}; output=#{output}")
+      _ -> err("#{message}; unexpected result shape")
+    end
+  end
+
+  def test_serve_lifecycle_end_to_end() do
+    assert_exit_ok(
+      run_shell("""
+python3 - <<'PY'
+import json
+import socket
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+
+def free_port():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+port = free_port()
+serve_cmd = [
+    "#{tonic_bin()}",
+    "run",
+    "#{project_path()}",
+    "serve",
+    "--host",
+    "0.0.0.0",
+    "--port",
+    str(port),
+]
+proc = subprocess.Popen(serve_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+base = "http://127.0.0.1:" + str(port)
+
+try:
+    # Startup probe
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(base + "/health", timeout=0.5) as response:
+                if response.status == 200:
+                    break
+        except Exception:
+            time.sleep(0.05)
+    else:
+        raise RuntimeError("serve did not become healthy")
+
+    # Ensure no Node runtime dependency appears in the product process tree.
+    children = subprocess.check_output(["ps", "--ppid", str(proc.pid), "-o", "comm="], text=True)
+    if "node" in children.lower():
+        raise RuntimeError("unexpected node child process under serve runtime")
+
+    # Create
+    payload = json.dumps(
+        {
+            "content": "serve-e2e-content",
+            "contentType": "text",
+            "ttlSeconds": 3600,
+            "burnAfterRead": False,
+        }
+    ).encode("utf-8")
+    create_request = urllib.request.Request(
+        base + "/v1/renders",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(create_request, timeout=2) as create_response:
+        if create_response.status != 201:
+            raise RuntimeError("expected 201 from create endpoint")
+        created = json.loads(create_response.read().decode("utf-8"))
+
+    render_id = created.get("id")
+    if not isinstance(render_id, str) or not render_id.startswith("glance_"):
+        raise RuntimeError("create response missing valid id")
+
+    # Status
+    with urllib.request.urlopen(base + "/v1/renders/" + render_id, timeout=2) as status_response:
+        if status_response.status != 200:
+            raise RuntimeError("expected 200 from status endpoint")
+        status_payload = json.loads(status_response.read().decode("utf-8"))
+        if status_payload.get("status") != "ready":
+            raise RuntimeError("expected status endpoint to report ready")
+
+    # View
+    with urllib.request.urlopen(base + "/p/" + render_id, timeout=2) as view_response:
+        if view_response.status != 200:
+            raise RuntimeError("expected 200 from view endpoint")
+        body = view_response.read().decode("utf-8")
+        if "serve-e2e-content" not in body:
+            raise RuntimeError("view response body missing created content")
+
+    # Revoke
+    revoke_request = urllib.request.Request(base + "/v1/renders/" + render_id, method="DELETE")
+    with urllib.request.urlopen(revoke_request, timeout=2) as revoke_response:
+        if revoke_response.status != 200:
+            raise RuntimeError("expected 200 from revoke endpoint")
+
+    # View after revoke should be gone.
+    try:
+        urllib.request.urlopen(base + "/p/" + render_id, timeout=2)
+        raise RuntimeError("expected revoked view to fail")
+    except urllib.error.HTTPError as err:
+        if err.code != 410:
+            raise RuntimeError("expected 410 from revoked view endpoint")
+finally:
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2)
+PY
+"""),
+      "serve lifecycle e2e should pass"
+    )
+  end
+end

@@ -1,0 +1,183 @@
+defmodule Serve do
+  def run(args) do
+    with parsed <- parse_serve_args(args, %{host: "127.0.0.1", port: 3000})?,
+         listen <- ok(System.http_listen(parsed.host, parsed.port))? do
+      serve_loop(listen.listener_id)
+    end
+  end
+
+  def parse_serve_args(args, state) do
+    case args do
+      [] -> ok(state)
+      ["--host"] -> err("serve: --host requires a host value")
+      ["--host", host | rest] -> parse_serve_args(rest, %{state | host: host})
+      ["--port"] -> err("serve: --port requires an integer in range 1..65535")
+      ["--port", port_str | rest] ->
+        with port <- parse_port(port_str)? do
+          parse_serve_args(rest, %{state | port: port})
+        end
+      [other | _] -> err("serve: unsupported argument '#{other}'")
+      _ -> err("serve: invalid argument shape")
+    end
+  end
+
+  # Convert decimal string -> int without a native parse_int primitive.
+  # Split into high/low bytes via subprocess exit codes and recombine.
+  def parse_port(value) do
+    case System.run("python3 -c 'import sys; s=sys.argv[1]; ok=s.isdigit() and 1 <= int(s) <= 65535; sys.exit(0 if ok else 1)' '#{value}'") do
+      %{exit_code: 0} ->
+        case System.run("python3 -c 'import sys; sys.exit(int(sys.argv[1]) // 256)' '#{value}'") do
+          %{exit_code: high} ->
+            case System.run("python3 -c 'import sys; sys.exit(int(sys.argv[1]) % 256)' '#{value}'") do
+              %{exit_code: low} -> ok(high * 256 + low)
+              _ -> err("serve: failed to parse --port")
+            end
+          _ -> err("serve: failed to parse --port")
+        end
+      _ -> err("serve: --port must be an integer in range 1..65535")
+    end
+  end
+
+  def serve_loop(listener_id) do
+    case System.http_accept(listener_id, 3600000) do
+      %{connection_id: connection_id} ->
+        case handle_connection(connection_id) do
+          _ -> serve_loop(listener_id)
+        end
+      _ -> serve_loop(listener_id)
+    end
+  end
+
+  def handle_connection(connection_id) do
+    case System.http_read_request(connection_id) do
+      %{status: :ok, method: method, path: path, query_string: query, headers: headers, body: body} ->
+        route_request(connection_id, method, path, query, headers, body)
+      _ ->
+        System.http_write_response(connection_id, 400, [], "Bad Request")
+    end
+  end
+
+  def route_request(connection_id, method, path, query, headers, body) do
+    case {method, path} do
+      {"GET", "/health"} ->
+        json_response(connection_id, 200, """
+{"status":"ok","mode":"strict_tonic_only"}
+""")
+      {"POST", "/v1/renders"} ->
+        handle_create_render(connection_id, body)
+      {"GET", p} ->
+        case is_api_status_path(p) do
+          %{match: true, id: id} -> handle_status(connection_id, id)
+          _ ->
+            case is_view_path(p) do
+              %{match: true, id: id} -> handle_view(connection_id, id)
+              _ -> err_response(connection_id, 404, "NOT_FOUND", "route not found")
+            end
+        end
+      {"DELETE", p} ->
+        case is_api_status_path(p) do
+          %{match: true, id: id} -> handle_revoke(connection_id, id)
+          _ -> err_response(connection_id, 404, "NOT_FOUND", "route not found")
+        end
+      _ ->
+        err_response(connection_id, 405, "METHOD_NOT_ALLOWED", "method not allowed")
+    end
+  end
+
+  def is_api_status_path(path) do
+    with script_path <- ok("/tmp/glance_path.py")?,
+         py <- ok("""
+import sys
+path = '#{path}'
+if path.startswith('/v1/renders/') and len(path) > 12:
+    sys.stdout.write(path[12:])
+"""),
+         _ <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 /tmp/glance_path.py"))?,
+         _ <- ok(System.run("rm -f /tmp/glance_path.py"))? do
+      case result do
+        %{exit_code: 0, output: id} ->
+          case id do
+            "" -> %{match: false}
+            _ -> %{match: true, id: id}
+          end
+        _ -> %{match: false}
+      end
+    end
+  end
+
+  def is_view_path(path) do
+    with script_path <- ok("/tmp/glance_path.py")?,
+         py <- ok("""
+import sys
+path = '#{path}'
+if path.startswith('/p/') and len(path) > 3:
+    sys.stdout.write(path[3:])
+"""),
+         _ <- ok(System.write_text(script_path, py))?,
+         result <- ok(System.run("python3 /tmp/glance_path.py"))?,
+         _ <- ok(System.run("rm -f /tmp/glance_path.py"))? do
+      case result do
+        %{exit_code: 0, output: id} ->
+          case id do
+            "" -> %{match: false}
+            _ -> %{match: true, id: id}
+          end
+        _ -> %{match: false}
+      end
+    end
+  end
+
+  def json_response(connection_id, status, json_string) do
+    System.http_write_response(connection_id, status, [], json_string)
+  end
+
+  def text_response(connection_id, status, text_string) do
+    System.http_write_response(connection_id, status, [], text_string)
+  end
+
+  def err_response(connection_id, status, code, msg) do
+    json_response(connection_id, status, """
+{"error":{"code":"#{code}","message":"#{msg}"}}
+""")
+  end
+
+  def handle_create_render(connection_id, body) do
+    case body do
+      "" -> err_response(connection_id, 400, "INVALID_CONTENT", "content must not be empty")
+      content ->
+        with rendered <- Render.render(content, :text)?,
+             stored   <- Storage.create_with_burn(rendered.mode, content, rendered.content, rendered.hash, 3600, false)?,
+             _        <- ok(AuditLog.log_share_event(stored.id, "remote", rendered.mode, 3600))? do
+          json_response(connection_id, 201, """
+{"id":"#{stored.id}","expiresAt":"#{stored.expires_at_s}"}
+""")
+        end
+    end
+  end
+
+  def handle_view(connection_id, id) do
+    with record <- Storage.read(id)?,
+         _      <- Glance.maybe_burn_record(id, record.burn_after_read)?,
+         _      <- ok(AuditLog.log_view_event(id, "remote"))? do
+      text_response(connection_id, 200, record.content)
+    end
+  end
+
+  def handle_status(connection_id, id) do
+    with record <- Storage.read(id)? do
+      json_response(connection_id, 200, """
+{"id":"#{record.id}","status":"#{record.status}","mode":"#{record.mode}","createdAt":"#{record.created_at_s}","expiresAt":"#{record.expires_at_s}"}
+""")
+    end
+  end
+
+  def handle_revoke(connection_id, id) do
+    with result <- Storage.revoke(id)?,
+         _      <- ok(AuditLog.log_revoke_event(id, "remote"))? do
+      json_response(connection_id, 200, """
+{"id":"#{id}","status":"revoked","revokedAt":"#{result.revoked_at_s}"}
+""")
+    end
+  end
+end

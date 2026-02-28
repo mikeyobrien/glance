@@ -1,5 +1,7 @@
 ---
-status: pending
+status: completed
+started: 2026-02-27
+completed: 2026-02-28
 ---
 
 # Task: Contribute required tonic server/network primitives upstream

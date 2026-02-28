@@ -39,7 +39,7 @@ defmodule Glance do
     case command do
       "help" -> ok(usage())
       "share" -> run_share(args)
-      "serve" -> err("serve: blocked on tonic server primitives (see .ralph/specs/glance-tonic-only/tasks/task-05-upstream-tonic-server-primitives.code-task.md)")
+      "serve" -> Serve.run(args)
       "status" -> run_status(args)
       "revoke" -> run_revoke(args)
       "unknown" -> err("unknown command. run with 'help' for usage")
@@ -60,8 +60,8 @@ defmodule Glance do
         mode: :strict_tonic_only,
         state: :render_storage_complete,
         storage_dir: base,
-        implemented_commands: ["help", "status", "share", "revoke"],
-        blocked_commands: ["serve"]
+        implemented_commands: ["help", "status", "share", "revoke", "serve"],
+        blocked_commands: []
       })
     end
   end
@@ -308,6 +308,9 @@ defmodule Glance do
         "share --file <path> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]",
         "share --stdin [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]",
         "share --url <https://...> [--type auto|text|markdown|html] [--ttl 60|300|900|1800|3600|21600|86400|604800] [--burn]"
+      ],
+      serve_usage: [
+        "serve [--host <bind-host>] [--port <1..65535>]"
       ],
       notes: [
         "No Node/TypeScript runtime in final execution path",
