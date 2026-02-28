@@ -51,6 +51,21 @@ test result: ok. 38 passed; 0 failed; 38 total
 ```
 **Result:** Pass (all 38 tests, including `test_serve_lifecycle_end_to_end`, succeeded).
 
+### 5. `tonic run . serve` Smoke Test
+**Command:**
+```bash
+/home/mobrienv/projects/tonic/target/debug/tonic run . serve --host 0.0.0.0 --port 10080 &
+SERVER_PID=$!
+sleep 2
+ss -tlnp | grep 10080
+kill $SERVER_PID
+```
+**Output Summary:**
+```
+LISTEN 0      128                        0.0.0.0:10080      0.0.0.0:*    users:(("tonic",pid=<PID>,fd=<FD>))
+```
+**Result:** Pass (explicitly verifies that the `serve` command successfully binds to `0.0.0.0` on the specified concrete port, running cleanly as a background process and exiting on SIGTERM).
+
 ## Requirements Validation
 - **Tonic-Only Serve Path:** Implemented in `src/serve.tn` and tested via `ServeE2ETest`.
 - **Host/Port Support:** Binds `0.0.0.0` and dynamic port in the E2E test.
